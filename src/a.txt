@@ -1,0 +1,495 @@
+import React, { useState, useEffect } from 'react';
+import { Send, FileText, AlertCircle, TrendingUp, PieChart, BarChart3, Calendar, Scale, Loader } from 'lucide-react';
+import { LineChart, Line, BarChart, Bar, PieChart as RePieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+
+interface LegalResponse {
+  summary?: string;
+  ai_response?: string;
+  law_sections?: string[];
+  category?: string;
+  confidence_score?: number;
+}
+
+interface HistoryEntry {
+  id: number;
+  timestamp: string;
+  query: string;
+  response: LegalResponse;
+}
+
+const LegalAIDashboard = () => {
+  const [userProblem, setUserProblem] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<LegalResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [activeTab, setActiveTab] = useState<'query' | 'analytics' | 'history'>('query');
+
+  const WEBHOOK_URL = 'https://mrunali.app.n8n.cloud/webhook/legal-summarizer';
+
+  useEffect(() => {
+    try {
+      const savedHistory = localStorage.getItem('legalHistory');
+      if (savedHistory) {
+        const parsed = JSON.parse(savedHistory);
+        setHistory(Array.isArray(parsed) ? parsed : []);
+      }
+    } catch (err) {
+      console.error('Error loading history:', err);
+      setHistory([]);
+    }
+  }, []);
+
+  const saveToHistory = (query: string, response: LegalResponse) => {
+    try {
+      const newEntry: HistoryEntry = {
+        id: Date.now(),
+        timestamp: new Date().toISOString(),
+        query,
+        response,
+      };
+      const updatedHistory = [newEntry, ...history].slice(0, 50);
+      setHistory(updatedHistory);
+      localStorage.setItem('legalHistory', JSON.stringify(updatedHistory));
+    } catch (err) {
+      console.error('Error saving to history:', err);
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (!userProblem.trim()) {
+      setError('Please enter a legal problem description');
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    setResult(null);
+
+    try {
+      console.log('Sending request to:', WEBHOOK_URL);
+      console.log('Payload:', { userProblem });
+
+      const response = await fetch(WEBHOOK_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ userProblem }),
+      });
+
+      console.log('Response status:', response.status);
+
+      if (!response.ok) {
+        throw new Error(`Server returned ${response.status}: ${response.statusText}`);
+      }
+
+      const data = await response.json();
+      console.log('Response data:', data);
+
+      setResult(data);
+      saveToHistory(userProblem, data);
+      setUserProblem('');
+    } catch (err) {
+      console.error('Error:', err);
+      setError((err as Error).message || 'Failed to connect to the AI service. Please check your connection and try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleKeyPress = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && e.ctrlKey) {
+      handleSubmit();
+    }
+  };
+
+  const getCategoryStats = () => {
+    const stats: Record<string, number> = {};
+    history.forEach(entry => {
+      const category = entry.response?.category || 'Uncategorized';
+      stats[category] = (stats[category] || 0) + 1;
+    });
+    return Object.entries(stats).map(([name, value]) => ({ name, value }));
+  };
+
+  const getConfidenceStats = () => {
+    return history.slice(0, 20).reverse().map((entry, idx) => ({
+      query: `Q${idx + 1}`,
+      confidence: (entry.response?.confidence_score || 0) * 100,
+    }));
+  };
+
+  const getLawSectionStats = () => {
+    const sections: Record<string, number> = {};
+    history.forEach(entry => {
+      const laws = entry.response?.law_sections;
+      if (laws && Array.isArray(laws)) {
+        laws.forEach(law => {
+          const cleanLaw = law.trim();
+          if (cleanLaw) {
+            sections[cleanLaw] = (sections[cleanLaw] || 0) + 1;
+          }
+        });
+      }
+    });
+    return Object.entries(sections)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .map(([name, value]) => ({ name, value }));
+  };
+
+  const getTimeSeriesData = () => {
+    const last7Days: Record<string, number> = {};
+    const today = new Date();
+    
+    for (let i = 6; i >= 0; i--) {
+      const date = new Date(today);
+      date.setDate(date.getDate() - i);
+      const dateStr = date.toISOString().split('T')[0];
+      last7Days[dateStr] = 0;
+    }
+
+    history.forEach(entry => {
+      const date = new Date(entry.timestamp).toISOString().split('T')[0];
+      if (last7Days.hasOwnProperty(date)) {
+        last7Days[date]++;
+      }
+    });
+
+    return Object.entries(last7Days).map(([date, count]) => ({
+      date: new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+      queries: count,
+    }));
+  };
+
+  const getTotalLawSections = () => {
+    const sections = new Set<string>();
+    history.forEach(entry => {
+      const laws = entry.response?.law_sections;
+      if (laws && Array.isArray(laws)) {
+        laws.forEach(law => sections.add(law.trim()));
+      }
+    });
+    return sections.size;
+  };
+
+  const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'];
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-indigo-50 p-4">
+      <div className="max-w-7xl mx-auto">
+        {/* Header */}
+        <div className="text-center mb-8 mt-4">
+          <h1 className="text-4xl font-bold text-gray-900 mb-2">⚖️ Legal AI Summarizer</h1>
+          <p className="text-blue-600 text-lg">AI-Powered Legal Analysis & Insights</p>
+        </div>
+
+        {/* Tab Navigation */}
+        <div className="flex gap-2 mb-6 bg-white p-1 rounded-lg shadow-md border border-gray-200">
+          <button
+            onClick={() => setActiveTab('query')}
+            className={`flex-1 py-3 px-4 rounded-lg font-medium transition-all ${
+              activeTab === 'query'
+                ? 'bg-blue-600 text-white shadow-lg'
+                : 'text-gray-700 hover:bg-gray-100'
+            }`}
+          >
+            <FileText className="inline w-5 h-5 mr-2" />
+            New Query
+          </button>
+          <button
+            onClick={() => setActiveTab('analytics')}
+            className={`flex-1 py-3 px-4 rounded-lg font-medium transition-all ${
+              activeTab === 'analytics'
+                ? 'bg-blue-600 text-white shadow-lg'
+                : 'text-gray-700 hover:bg-gray-100'
+            }`}
+          >
+            <TrendingUp className="inline w-5 h-5 mr-2" />
+            Analytics
+          </button>
+          <button
+            onClick={() => setActiveTab('history')}
+            className={`flex-1 py-3 px-4 rounded-lg font-medium transition-all ${
+              activeTab === 'history'
+                ? 'bg-blue-600 text-white shadow-lg'
+                : 'text-gray-700 hover:bg-gray-100'
+            }`}
+          >
+            <Calendar className="inline w-5 h-5 mr-2" />
+            History ({history.length})
+          </button>
+        </div>
+
+        {/* Query Tab */}
+        {activeTab === 'query' && (
+          <div className="space-y-6">
+            <div className="bg-white rounded-xl p-6 shadow-lg border border-gray-200">
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Describe Your Legal Problem
+                  </label>
+                  <textarea
+                    value={userProblem}
+                    onChange={(e) => setUserProblem(e.target.value)}
+                    onKeyDown={handleKeyPress}
+                    placeholder="E.g., I was falsely accused of theft. What are my legal rights?"
+                    className="w-full h-32 px-4 py-3 bg-gray-50 border border-gray-300 rounded-lg text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none"
+                    disabled={loading}
+                  />
+                  <p className="text-gray-500 text-xs mt-2">Press Ctrl+Enter to submit quickly</p>
+                </div>
+                <button
+                  onClick={handleSubmit}
+                  disabled={loading || !userProblem.trim()}
+                  className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed text-white font-medium py-3 px-6 rounded-lg transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2"
+                >
+                  {loading ? (
+                    <>
+                      <Loader className="w-5 h-5 animate-spin" />
+                      Analyzing your legal problem...
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-5 h-5" />
+                      Analyze Legal Problem
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {error && (
+              <div className="bg-red-50 border-2 border-red-300 rounded-xl p-4 flex items-start gap-3 animate-pulse">
+                <AlertCircle className="w-5 h-5 text-red-600 mt-0.5 flex-shrink-0" />
+                <div>
+                  <div className="text-red-700 font-semibold mb-1">Error</div>
+                  <div className="text-red-600">{error}</div>
+                </div>
+              </div>
+            )}
+
+            {result && (
+              <div className="bg-white rounded-xl p-6 shadow-lg border-2 border-green-200 space-y-4">
+                <div className="flex items-center gap-2 mb-4">
+                  <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                  <h2 className="text-2xl font-bold text-gray-900">Analysis Results</h2>
+                </div>
+                
+                <div className="space-y-4">
+                  <div className="bg-blue-50 p-4 rounded-lg">
+                    <h3 className="text-lg font-semibold text-blue-700 mb-2">📝 Summary</h3>
+                    <p className="text-gray-800 leading-relaxed">{result.summary || result.ai_response || 'No summary available'}</p>
+                  </div>
+
+                  {result.law_sections && Array.isArray(result.law_sections) && result.law_sections.length > 0 && (
+                    <div className="bg-purple-50 p-4 rounded-lg">
+                      <h3 className="text-lg font-semibold text-purple-700 mb-3">📚 Relevant Law Sections</h3>
+                      <div className="flex flex-wrap gap-2">
+                        {result.law_sections.map((section, idx) => (
+                          <span key={idx} className="bg-white text-purple-700 px-3 py-1.5 rounded-full text-sm font-medium border-2 border-purple-300 shadow-sm">
+                            {section}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {result.category && (
+                      <div className="bg-gradient-to-br from-blue-50 to-blue-100 p-4 rounded-lg border border-blue-200">
+                        <div className="text-blue-600 text-xs font-semibold mb-1">CATEGORY</div>
+                        <div className="text-gray-900 font-bold capitalize text-lg">{result.category}</div>
+                      </div>
+                    )}
+                    {result.confidence_score !== undefined && (
+                      <div className="bg-gradient-to-br from-orange-50 to-orange-100 p-4 rounded-lg border border-orange-200">
+                        <div className="text-orange-600 text-xs font-semibold mb-1">CONFIDENCE</div>
+                        <div className="text-gray-900 font-bold text-lg">{(result.confidence_score * 100).toFixed(1)}%</div>
+                      </div>
+                    )}
+                    <div className="bg-gradient-to-br from-purple-50 to-purple-100 p-4 rounded-lg border border-purple-200">
+                      <div className="text-purple-600 text-xs font-semibold mb-1">AI AGENT</div>
+                      <div className="text-gray-900 font-bold text-sm">Legal AI</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Analytics Tab */}
+        {activeTab === 'analytics' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="bg-gradient-to-br from-blue-500 to-blue-600 rounded-xl p-6 shadow-lg">
+                <div className="text-blue-100 text-sm mb-1">Total Queries</div>
+                <div className="text-3xl font-bold text-white">{history.length}</div>
+              </div>
+              <div className="bg-gradient-to-br from-green-500 to-green-600 rounded-xl p-6 shadow-lg">
+                <div className="text-green-100 text-sm mb-1">Avg Confidence</div>
+                <div className="text-3xl font-bold text-white">
+                  {history.length > 0
+                    ? (history.reduce((acc, h) => acc + (h.response?.confidence_score || 0), 0) / history.length * 100).toFixed(1)
+                    : 0}%
+                </div>
+              </div>
+              <div className="bg-gradient-to-br from-purple-500 to-purple-600 rounded-xl p-6 shadow-lg">
+                <div className="text-purple-100 text-sm mb-1">Categories</div>
+                <div className="text-3xl font-bold text-white">{getCategoryStats().length}</div>
+              </div>
+              <div className="bg-gradient-to-br from-orange-500 to-orange-600 rounded-xl p-6 shadow-lg">
+                <div className="text-orange-100 text-sm mb-1">Law Sections</div>
+                <div className="text-3xl font-bold text-white">{getTotalLawSections()}</div>
+              </div>
+            </div>
+
+            {history.length === 0 ? (
+              <div className="bg-white rounded-xl p-12 text-center border border-gray-200 shadow-lg">
+                <BarChart3 className="w-16 h-16 text-gray-400 mx-auto mb-4" />
+                <p className="text-gray-600 text-lg">No data yet. Start analyzing legal problems to see analytics!</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="bg-white rounded-xl p-6 shadow-lg border border-gray-200">
+                  <h3 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
+                    <TrendingUp className="w-5 h-5 text-blue-600" />
+                    Query Trends (Last 7 Days)
+                  </h3>
+                  <ResponsiveContainer width="100%" height={250}>
+                    <LineChart data={getTimeSeriesData()}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                      <XAxis dataKey="date" stroke="#6b7280" style={{ fontSize: '12px' }} />
+                      <YAxis stroke="#6b7280" style={{ fontSize: '12px' }} />
+                      <Tooltip
+                        contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e5e7eb', borderRadius: '8px' }}
+                      />
+                      <Line type="monotone" dataKey="queries" stroke="#3b82f6" strokeWidth={3} dot={{ fill: '#3b82f6', r: 4 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="bg-white rounded-xl p-6 shadow-lg border border-gray-200">
+                  <h3 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
+                    <PieChart className="w-5 h-5 text-green-600" />
+                    Category Distribution
+                  </h3>
+                  <ResponsiveContainer width="100%" height={250}>
+                    <RePieChart>
+                      <Pie
+                        data={getCategoryStats()}
+                        cx="50%"
+                        cy="50%"
+                        labelLine={false}
+                        label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
+                        outerRadius={80}
+                        dataKey="value"
+                      >
+                        {getCategoryStats().map((entry, index) => (
+                          <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                        ))}
+                      </Pie>
+                      <Tooltip contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e5e7eb', borderRadius: '8px' }} />
+                    </RePieChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="bg-white rounded-xl p-6 shadow-lg border border-gray-200">
+                  <h3 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
+                    <BarChart3 className="w-5 h-5 text-purple-600" />
+                    Confidence Scores (Last 20 Queries)
+                  </h3>
+                  <ResponsiveContainer width="100%" height={250}>
+                    <BarChart data={getConfidenceStats()}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                      <XAxis dataKey="query" stroke="#6b7280" style={{ fontSize: '12px' }} />
+                      <YAxis stroke="#6b7280" style={{ fontSize: '12px' }} />
+                      <Tooltip contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e5e7eb', borderRadius: '8px' }} />
+                      <Bar dataKey="confidence" fill="#8b5cf6" radius={[8, 8, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="bg-white rounded-xl p-6 shadow-lg border border-gray-200">
+                  <h3 className="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">
+                    <Scale className="w-5 h-5 text-orange-600" />
+                    Top Law Sections
+                  </h3>
+                  {getLawSectionStats().length > 0 ? (
+                    <ResponsiveContainer width="100%" height={250}>
+                      <BarChart data={getLawSectionStats()} layout="vertical">
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                        <XAxis type="number" stroke="#6b7280" style={{ fontSize: '12px' }} />
+                        <YAxis dataKey="name" type="category" stroke="#6b7280" width={120} style={{ fontSize: '11px' }} />
+                        <Tooltip contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e5e7eb', borderRadius: '8px' }} />
+                        <Bar dataKey="value" fill="#f59e0b" radius={[0, 8, 8, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <div className="flex items-center justify-center h-[250px] text-gray-500">
+                      No law section data available
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* History Tab */}
+        {activeTab === 'history' && (
+          <div className="space-y-4">
+            {history.length === 0 ? (
+              <div className="bg-white rounded-xl p-12 text-center border border-gray-200 shadow-lg">
+                <FileText className="w-16 h-16 text-gray-400 mx-auto mb-4" />
+                <p className="text-gray-600 text-lg">No queries yet. Start analyzing legal problems!</p>
+              </div>
+            ) : (
+              history.map((entry) => (
+                <div key={entry.id} className="bg-white rounded-xl p-6 shadow-lg border border-gray-200 hover:shadow-xl transition-shadow">
+                  <div className="flex justify-between items-start mb-3 flex-wrap gap-2">
+                    <div className="text-gray-500 text-sm">
+                      📅 {new Date(entry.timestamp).toLocaleString()}
+                    </div>
+                    {entry.response?.confidence_score !== undefined && (
+                      <div className="bg-blue-100 text-blue-700 px-3 py-1 rounded-full text-sm border border-blue-300 font-medium">
+                        {(entry.response.confidence_score * 100).toFixed(1)}% confidence
+                      </div>
+                    )}
+                  </div>
+                  <div className="mb-3">
+                    <div className="text-gray-700 font-semibold mb-2 text-sm">Query:</div>
+                    <div className="text-gray-900 bg-gray-50 p-3 rounded-lg">{entry.query}</div>
+                  </div>
+                  <div>
+                    <div className="text-gray-700 font-semibold mb-2 text-sm">Summary:</div>
+                    <div className="text-gray-800 bg-blue-50 p-3 rounded-lg">{entry.response?.summary || entry.response?.ai_response || 'No summary available'}</div>
+                  </div>
+                  {entry.response?.law_sections && Array.isArray(entry.response.law_sections) && entry.response.law_sections.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {entry.response.law_sections.map((section, idx) => (
+                        <span key={idx} className="bg-purple-100 text-purple-700 px-3 py-1 rounded-full text-xs border border-purple-300 font-medium">
+                          {section}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {entry.response?.category && (
+                    <div className="mt-3 inline-block bg-green-100 text-green-700 px-3 py-1 rounded-full text-xs border border-green-300 font-medium">
+                      📂 {entry.response.category}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default LegalAIDashboard;
